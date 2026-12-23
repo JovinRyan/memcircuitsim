@@ -14,6 +14,12 @@ class Inductor(Component):
 
         return self.inductance * di_dt
 
+    def current(self, voltage, **kwargs):
+
+        raise NotImplementedError(
+            "Inductor current is a dynamic state calculated by the transient solver."
+        )
+
     def set_parameter(self, parameter, value):
 
         if parameter == "inductance":

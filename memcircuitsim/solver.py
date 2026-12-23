@@ -241,10 +241,10 @@ class TransientSolver:
                 )
 
                 if i1 is not None:
-                    current_scales[i1] += abs(current)
+                    current_scales[i1] += (self.relative_tolerance * abs(current))
 
                 if i2 is not None:
-                    current_scales[i2] += abs(current)
+                    current_scales[i2] += (self.relative_tolerance * abs(current))
 
             elif isinstance(component, Inductor):
 
@@ -288,10 +288,10 @@ class TransientSolver:
                 )
 
                 if i1 is not None:
-                    current_scales[i1] += abs(current)
+                    current_scales[i1] += (self.relative_tolerance * abs(current))
 
                 if i2 is not None:
-                    current_scales[i2] += abs(current)
+                    current_scales[i2] += (self.relative_tolerance * abs(current))
 
             elif isinstance(component, Capacitor):
 
@@ -313,10 +313,10 @@ class TransientSolver:
                 )
 
                 if i1 is not None:
-                    current_scales[i1] += abs(current)
+                    current_scales[i1] += (self.relative_tolerance * abs(current))
 
                 if i2 is not None:
-                    current_scales[i2] += abs(current)
+                    current_scales[i2] += (self.relative_tolerance * abs(current))
 
             elif isinstance(component, CurrentSource):
 
@@ -334,10 +334,10 @@ class TransientSolver:
                 )
 
                 if i1 is not None:
-                    current_scales[i1] += abs(current)
+                    current_scales[i1] += (self.relative_tolerance * abs(current))
 
                 if i2 is not None:
-                    current_scales[i2] += abs(current)
+                    current_scales[i2] += (self.relative_tolerance * abs(current))
 
             else:
 
@@ -357,10 +357,10 @@ class TransientSolver:
                 )
 
                 if i1 is not None:
-                    current_scales[i1] += abs(current)
+                    current_scales[i1] += (self.relative_tolerance * abs(current))
 
                 if i2 is not None:
-                    current_scales[i2] += abs(current)
+                    current_scales[i2] += (self.relative_tolerance * abs(current))
 
         scales = np.concatenate((
             current_scales,
