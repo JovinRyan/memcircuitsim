@@ -382,7 +382,7 @@ L1 = Inductor(
 VG1 = VoltageGate(
     name="VG1",
     nodes=("n2", "0"),
-    V_threshold=V_threshold,
+    V_threshold=V_threshold_fit,
     resistance=R_fit
 )
 

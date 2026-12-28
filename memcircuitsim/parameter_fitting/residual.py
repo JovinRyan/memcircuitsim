@@ -23,7 +23,7 @@ def calculate_residual(
         containing simulated measurement arrays.
 
     data : dict
-        Dictionary containing experimental measurement arrays.
+        Dictionary containing arrays.
 
     model_args : tuple, optional
         Additional positional arguments passed to the simulation function.
