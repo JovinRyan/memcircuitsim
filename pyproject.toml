@@ -8,7 +8,18 @@ version = "0.1.0"
 description = "Python circuit simulator for memristor-based circuits"
 requires-python = ">=3.10"
 dependencies = [
-    "numpy"
+    "numpy",
+]
+[project.optional-dependencies]
+fitting = [
+    "scipy",
+]
+visualization = [
+    "matplotlib",
+    "schemdraw",
+]
+dev = [
+    "pytest",
 ]
 
 [tool.setuptools.packages.find]
