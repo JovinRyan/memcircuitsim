@@ -14,7 +14,7 @@ from memcircuitsim.solver import TransientSolver
 from memcircuitsim.parameter_fitting.optimize_parameters import (
     optimize_parameters
 )
-
+from memcircuitsim.visualization import draw_circuit
 
 # Simulation function
 
@@ -57,7 +57,6 @@ def simulate_voltage_gate_inductor(parameters, time, frequency):
     circuit.add(V1)
     circuit.add(L1)
     circuit.add(VG1)
-
 
     # Initial conditions
 
@@ -363,6 +362,47 @@ fitted_model = simulate_voltage_gate_inductor(
     frequency
 )
 
+# Draw optimized circuit
+
+
+V1 = VoltageSource(
+    name="V1",
+    nodes=("n1", "0"),
+    voltage=lambda t: Vmax_fit * np.sin(
+        2 * np.pi * frequency * t + phase_fit
+    )
+)
+
+L1 = Inductor(
+    name="L1",
+    nodes=("n1", "n2"),
+    inductance=L_fit
+)
+
+VG1 = VoltageGate(
+    name="VG1",
+    nodes=("n2", "0"),
+    V_threshold=V_threshold,
+    resistance=R_fit
+)
+
+optimized_circuit = Circuit()
+
+optimized_circuit.add(V1)
+optimized_circuit.add(L1)
+optimized_circuit.add(VG1)
+
+drawing = draw_circuit(
+    optimized_circuit,
+    layout={
+        "0": (0, 0),
+        "n1": (0, 3),
+        "n2": (4, 3),
+    },
+    show_node_labels=False
+)
+
+drawing.draw()
 
 # Post-fitting plots
 

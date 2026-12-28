@@ -272,13 +272,14 @@ Private methods (`x` = node voltages followed by branch currents):
 | `_residual_norm(residual, scales)` | `max(abs(residual) / scales)`; converged when `<= 1`. |
 | `_newton_solve(x, t, dt, previous_voltages, previous_inductor_currents)` | Damped Newton on the scaled system. Returns `x` or raises `RuntimeError`. |
 | `_update_history(x)` | Returns `(capacitor_voltages, inductor_currents)`, dicts keyed by name. |
-| `_advance(x, t_start, t_stop, previous_voltages, previous_inductor_currents, depth=0)` | One step; on `RuntimeError`, splits it in half recursively up to `max_subdivisions`. Returns `(x, previous_voltages, previous_inductor_currents, dt)` for the **last accepted substep**, which `solve_transient` passes to `_component_currents`. |
+| `_advance(x, t_start, t_stop, previous_voltages, previous_inductor_currents, depth=0)` | Solves one time step. On `RuntimeError`, splits it in half recursively up to `max_subdivisions`. Returns `(x, step_previous_voltages, step_previous_inductor_currents, step_dt)` for the final accepted substep. These values are used to calculate component currents correctly, even when subdivision occurs. |
 | `_component_currents(x, t, previous_voltages, previous_inductor_currents, dt=None)` | Current of every component; capacitor current is 0 when `dt is None`. |
 
 Numerics:
 
 - Modified nodal analysis with backward Euler. A KCL row is the sum of currents **leaving** the node.
-- Source row: `V - Vs(t) = 0`. Inductor row: `V - L * (I - I_prev) / dt = 0`. Capacitor: `I = C * (V - V_prev) / dt`, conductance `C/dt`, no branch unknown.
+- Source row: `V - Vs(t) = 0`. Inductor row: `V - L * (I - I_prev) / dt = 0`. Capacitor: `I = C * (V - V_prev) / dt`, conductance `C/dt`, no branch unknown. `V_prev` is the capacitor voltage at the previous accepted time step. If a time step is subdivided, each substep uses the voltage from the preceding accepted substep. Reported capacitor current uses the voltage difference and actual duration of the last accepted substep.
+- Time-step subdivision: `_advance` recursively splits failed steps. Capacitor and inductor histories are updated between accepted substeps, never after rejected Newton iterations. The final substep's previous histories and actual `dt` are returned for component-current evaluation.
 - Sources and inductors evaluate at the end of the step.
 - Current-row scale: `current_tolerance` plus `relative_tolerance * abs(I)` for each attached component. Voltage-row scale: `voltage_tolerance` plus `relative_tolerance` times `abs(Vs)` (source) or `max(abs(V), abs(L dI/dt))` (inductor).
 - Damping halves the Newton step up to 24 times; a trial is accepted if its norm is `< norm * (1 - 1e-4 * damping)` or `<= 1`.
@@ -310,21 +311,42 @@ optimize_parameters(simulation_function, parameters, data, model_args=(),
 
 `optimize_parameters` requires a non-empty, 1-D, finite initial guess, wraps `calculate_residual` in an inner `objective(parameter_values)`, and calls `least_squares`. The fitted values are in `result.x`. It does not expose `diff_step` or `ftol`/`xtol`/`gtol`.
 
-### Demo scripts
+## Circuit Visualization
 
-`memcircuitsim/test.py` fits a source, inductor and voltage gate circuit to noisy synthetic data. It runs at import time and opens plots. Its functions:
+- Use `Schemdraw` for circuit schematic generation through the existing `memcircuitsim.visualization` module.
+- Keep circuit visualization separate from circuit construction, numerical simulation, and parameter optimization.
+- Simulation functions must return numerical results only. Do not create or display schematics or plots inside simulation functions.
+- Do not draw intermediate circuits during parameter fitting or optimization. Draw the final optimized circuit only after fitting has completed.
+- Construct the schematic using the actual component parameters and connections of the circuit being visualized.
+- Circuit visualization must not modify the underlying circuit, component parameters, or simulation results.
+- Preserve the terminal ordering of components when drawing symbols. The first and second component terminals must correspond to the first and second schematic terminals, respectively.
+- Draw wires so that electrical connections are clear. Avoid disconnected wires, overlapping symbols, and unnecessary diagonal connections.
+- Support user-defined node positions through the `layout` argument.
+- Support parallel components and different circuit topologies without assuming a particular component arrangement.
+- Keep node labels, component labels, component values, and ground symbols independently configurable.
 
-- `simulate_voltage_gate_inductor(parameters, time, frequency) -> {"voltage", "current"}`, where `parameters = [log10 L, log10 R, V_threshold, log10 Vmax, phase]`.
-- `plot_results(time, voltage_data, current_data, model_data, frequency, title, model_label)`.
+### Drawing Options
 
-`test.ipynb` plots a capacitor, gate, capacitor series circuit (including period-averaged I-V at 25, 50 and 200 MHz) and a parallel RC circuit.
+The `draw_circuit()` function should support the following options:
+
+| Argument | Default | Description |
+|---|---|---|
+| `layout` | `None` | User-defined node positions. |
+| `show_node_labels` | `False` | Display node names. |
+| `show_component_labels` | `True` | Display component names. |
+| `show_values` | `True` | Include component parameter values in labels. |
+| `show_ground` | `True` | Display the ground symbol. |
+
+- Preserve these defaults when modifying the visualization module.
+- Users must be able to override each option independently.
+- Keep schematic drawing functionality within the visualization module. Do not introduce drawing dependencies into the component, circuit, or solver implementations.
+- Treat `Schemdraw` as an optional visualization dependency. Import it only when schematic functionality is requested.
 
 ## Known issues
 
 Do not rely on this behavior, and do not fix it as a side effect of unrelated work; tell the user if it affects the task. Remove an entry when it is fixed and has a regression test.
 
-1. **Invalid memristor model updates are not rolled back** (deferred to the memristor work). `Memristor.set_parameter("model.Ron", bad)` can raise and still leave the bad value. `MemristorModel.set_parameter` called directly accepts values such as a negative `Ron`.
-2. **The topology check is structural only.** A node tied to ground only through voltage gates passes, but is undetermined while they are inside their thresholds. It may then raise `RuntimeError` or keep its previous value.
+1. **The topology check is structural only.** A node tied to ground only through voltage gates passes, but is undetermined while they are inside their thresholds. It may then raise `RuntimeError` or keep its previous value.
 
 ## Adding functionality
 

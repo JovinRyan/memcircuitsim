@@ -605,3 +605,104 @@ def test_rlc_parallel(
         rtol=1e-7,
         atol=1e-12
     )
+
+
+def test_rc_series_subdivided_current(monkeypatch):
+
+    resistance = 1e3
+    capacitance = 1e-6
+    voltage = 1.0
+
+    R = Resistor(
+        name="R1",
+        nodes=("n1", "n2"),
+        resistance=resistance
+    )
+
+    C = Capacitor(
+        name="C1",
+        nodes=("n2", "0"),
+        capacitance=capacitance
+    )
+
+    tau = resistance * capacitance
+    dt = tau / 10
+
+    circuit = Circuit()
+    circuit.add(VoltageSource(
+        name="V1",
+        nodes=("n1", "0"),
+        voltage=voltage
+    ))
+    circuit.add(R)
+    circuit.add(C)
+
+    simulation = Simulation(circuit)
+
+    original_newton_solve = simulation.solver._newton_solve
+    calls = 0
+
+    def fail_once(
+        x,
+        t,
+        dt,
+        previous_voltages,
+        previous_inductor_currents
+    ):
+        nonlocal calls
+
+        calls += 1
+
+        if calls == 1:
+            raise RuntimeError("Force time-step subdivision.")
+
+        return original_newton_solve(
+            x,
+            t,
+            dt,
+            previous_voltages,
+            previous_inductor_currents
+        )
+
+    monkeypatch.setattr(
+        simulation.solver,
+        "_newton_solve",
+        fail_once
+    )
+
+    simulation.run(
+        t_start=0.0,
+        t_stop=dt,
+        dt=dt,
+        initial_voltages={
+            "n1": voltage,
+            "n2": 0.0
+        }
+    )
+
+    q = 1 / (1 + dt / (2 * tau))
+
+    V_C_mid = voltage * (1 - q)
+    V_C_final = voltage * (1 - q**2)
+
+    I_expected = (
+        capacitance *
+        (V_C_final - V_C_mid) /
+        (dt / 2)
+    )
+
+    np.testing.assert_allclose(
+        simulation.voltage("n2", "0")[-1],
+        V_C_final,
+        rtol=1e-7,
+        atol=1e-12
+    )
+
+    np.testing.assert_allclose(
+        simulation.current("C1")[-1],
+        I_expected,
+        rtol=1e-7,
+        atol=1e-12
+    )
+
+    assert calls == 3

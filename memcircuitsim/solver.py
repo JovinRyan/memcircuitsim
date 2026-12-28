@@ -487,7 +487,7 @@ class TransientSolver:
                 inductor_currents[component.name] = x[index]
 
         return voltages, inductor_currents
-
+    
     def _advance(
         self,
         x,
@@ -502,7 +502,7 @@ class TransientSolver:
 
         try:
 
-            return self._newton_solve(
+            x_new = self._newton_solve(
                 x.copy(),
                 t_stop,
                 dt,
@@ -510,8 +510,14 @@ class TransientSolver:
                 previous_inductor_currents
             )
 
-        except RuntimeError as error:
+            return (
+                x_new,
+                previous_voltages,
+                previous_inductor_currents,
+                dt
+            )
 
+        except RuntimeError as error:
             if depth >= self.max_subdivisions:
                 raise RuntimeError(
                     f"Time step failed at t={t_stop:.6e} after "
@@ -520,7 +526,7 @@ class TransientSolver:
 
             t_mid = 0.5 * (t_start + t_stop)
 
-            x_mid = self._advance(
+            x_mid, _, _, _ = self._advance(
                 x,
                 t_start,
                 t_mid,
@@ -686,12 +692,14 @@ class TransientSolver:
 
             dt = time[k] - time[k - 1]
 
-            x = self._advance(
-                x,
-                time[k - 1],
-                time[k],
-                previous_voltages,
-                previous_inductor_currents
+            x, step_previous_voltages, step_previous_inductor_currents, step_dt = (
+                self._advance(
+                    x,
+                    time[k - 1],
+                    time[k],
+                    previous_voltages,
+                    previous_inductor_currents
+                )
             )
 
             voltages[k] = x[:self.n_nodes]
@@ -699,9 +707,9 @@ class TransientSolver:
             step_currents = self._component_currents(
                 x,
                 time[k],
-                previous_voltages,
-                previous_inductor_currents,
-                dt
+                step_previous_voltages,
+                step_previous_inductor_currents,
+                step_dt
             )
 
             for name, current in step_currents.items():
