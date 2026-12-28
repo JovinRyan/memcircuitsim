@@ -1,10 +1,23 @@
 # AGENTS.md
 
-Project instructions for coding agents working on `memcircuitsim`.
+Project instructions and code reference for coding agents working on `memcircuitsim`.
+
+Read this whole file before adding functionality. It is meant to be enough to understand the project without reading every source file. Still open any file you are about to edit, plus its tests. If the code and this file disagree, the code is the truth: say so and fix this file.
+
+**Keep this file current.** Any change to a signature, behavior, file, dependency or known issue must update this file in the same change.
 
 ## Project purpose
 
-`memcircuitsim` is a lightweight Python circuit simulator focused on transient analysis of circuits containing resistors, capacitors, inductors, voltage/current sources, voltage gates, and eventually stateful memristor models.
+`memcircuitsim` is a small Python circuit simulator for transient analysis of memristor-based circuits.
+
+| Feature | Status |
+| --- | --- |
+| Resistor, capacitor, inductor | Simulated |
+| Independent voltage and current sources (constant or `f(t)`) | Simulated |
+| Voltage gate (dead-zone resistor) | Simulated |
+| Memristor component and two models | Defined, **not simulated** (the solver raises `NotImplementedError`) |
+| Parameter fitting against measured data (SciPy) | Implemented, no tests |
+| DC operating point, AC analysis, netlists, adaptive error control, plotting API | Do not exist |
 
 Priorities, in order:
 
@@ -18,253 +31,395 @@ Do not add complexity or abstractions without a concrete need.
 
 ## Repository layout
 
-The package is expected to follow this structure. Inspect the repository before relying on a path; do not create duplicate modules if the layout has changed.
-
 ```text
-memcircuitsim/
-├── memcircuitsim/
+.
+├── AGENTS.md
+├── pyproject.toml              # setuptools; Python >=3.10; depends on numpy, scipy; [dev] extra
+├── .gitignore
+├── test.ipynb                  # demo notebook (gate and RC plots); not a test
+├── memcircuitsim/              # no __init__.py (namespace package)
+│   ├── circuit.py              # Circuit
+│   ├── simulation.py           # Simulation
+│   ├── solver.py               # TransientSolver
+│   ├── test.py                 # demo fitting script; not a pytest module
 │   ├── components/
-│   │   ├── __init__.py
-│   │   ├── base.py
-│   │   ├── capacitors.py
-│   │   ├── inductors.py
-│   │   ├── memristors.py
-│   │   ├── resistors.py
-│   │   ├── sources.py
-│   │   └── voltage_gates.py
-│   ├── circuit.py
-│   ├── simulation.py
-│   └── solver.py
-├── tests/
-└── pyproject.toml
+│   │   ├── __init__.py         # re-exports all component and model classes
+│   │   ├── base.py             # Component
+│   │   ├── resistors.py        # Resistor
+│   │   ├── capacitors.py       # Capacitor
+│   │   ├── inductors.py        # Inductor
+│   │   ├── sources.py          # VoltageSource, CurrentSource
+│   │   ├── voltage_gates.py    # VoltageGate
+│   │   └── memristors.py       # MemristorModel, LinearDriftModel, ThresholdModel, Memristor
+│   └── parameter_fitting/      # no __init__.py
+│       ├── residual.py         # calculate_residual
+│       └── optimize_parameters.py  # optimize_parameters
+└── tests/
+    ├── test_resistor.py        # singular name
+    ├── test_capacitors.py
+    ├── test_inductors.py
+    ├── test_solver.py          # subdivision and topology checks
+    └── test_combinations.py
 ```
 
-Responsibilities:
+Imports:
 
-- `components/base.py`: common component interface and parameter validation.
-- `components/*.py`: individual component models; keep component-specific behavior here.
-- `circuit.py`: component collection, names, and node connectivity.
-- `solver.py`: transient circuit equations and numerical solution.
-- `simulation.py`: user-facing simulation setup, execution, and result access.
-- `tests/`: component-level and circuit-level tests.
+```python
+from memcircuitsim.circuit import Circuit
+from memcircuitsim.simulation import Simulation
+from memcircuitsim.solver import TransientSolver
+from memcircuitsim.components import (
+    Component, Resistor, Capacitor, Inductor, VoltageGate,
+    VoltageSource, CurrentSource,
+    Memristor, MemristorModel, LinearDriftModel, ThresholdModel,
+)
+from memcircuitsim.parameter_fitting.residual import calculate_residual
+from memcircuitsim.parameter_fitting.optimize_parameters import optimize_parameters
+```
 
-Keep the solver responsible for numerical integration. Do not duplicate transient integration logic inside individual components.
+There are no top-level re-exports: `from memcircuitsim import Circuit` does not work.
+
+## Global conventions
+
+- SI units everywhere: volts, amperes, ohms, farads, henries, seconds, hertz.
+- `nodes=(node1, node2)`. Node names are strings. Reusing a name connects terminals.
+- Ground is `circuit.ground` (default `"0"`) and is always 0 V.
+- Component voltage is `V(node1) - V(node2)`.
+- Positive current flows from `node1` to `node2` **through the component**. So a source delivering power normally reports negative current, and `CurrentSource(nodes=("0", "a"), current=2)` pushes 2 A into node `a`.
+- Component names must be unique in a circuit. Results and solver history are keyed by name.
+
+## Minimal usage
+
+```python
+circuit = Circuit()
+circuit.add(VoltageSource("V1", ("in", "0"), 1.0))
+circuit.add(Resistor("R1", ("in", "out"), 1e3))
+circuit.add(Capacitor("C1", ("out", "0"), 1e-6))
+
+sim = Simulation(circuit)  # create only after the circuit is complete
+sim.run(t_start=0.0, t_stop=5e-3, dt=1e-5,
+        initial_voltages={"in": 1.0, "out": 0.0})
+
+t = sim.time
+v_c = sim.voltage("out", "0")
+i_r = sim.current("R1")    # takes the component NAME
+```
+
+## API reference
+
+### `Circuit` (`circuit.py`)
+
+```python
+Circuit(ground="0")
+```
+
+Attributes: `ground`, `components` (list, insertion order).
+
+| Member | Behavior |
+| --- | --- |
+| `add(component) -> None` | `TypeError` if it has no `nodes` of length 2. `ValueError` on duplicate name. Does not otherwise check the type. |
+| `remove(name) -> None` | `ValueError` if not found. |
+| `get_component(name) -> Component` | `ValueError` if not found. |
+| `nodes` (property) | Sorted list of unique node names, **excluding ground**. Rebuilt on each access. |
+| `__repr__` | Component count, node count, ground. |
+
+### `Simulation` (`simulation.py`)
+
+```python
+Simulation(circuit)
+```
+
+Attributes: `circuit`, `solver` (a `TransientSolver` with default settings, built immediately), `results` (`None` until `run`). There is no way to pass tolerances through `Simulation`; use `TransientSolver` directly, or modify `sim.solver` attributes.
+
+| Member | Behavior |
+| --- | --- |
+| `run(t_start, t_stop, dt, initial_voltages=None) -> dict` | `ValueError` if `dt <= 0` or `t_stop <= t_start`. Builds `np.arange(t_start, t_stop, dt)` and appends `t_stop` if the last point is below it, so the last step may be shorter than `dt`. Stores and returns the solver result. |
+| `voltage(node1, node2) -> ndarray` | `V(node1) - V(node2)` over time. Either node may be ground. Unknown node raises `ValueError` from `list.index`. |
+| `current(component) -> ndarray` | `component` is the **name string**. `ValueError` if unknown. Returns the stored array, not a copy. |
+| `time` (property) | Time array. |
+
+`voltage`, `current` and `time` raise `RuntimeError` before `run`.
+
+Result dictionary:
+
+```python
+{
+    "time": ndarray,      # shape (n_times,)
+    "nodes": list[str],   # non-ground nodes, sorted
+    "voltages": ndarray,  # shape (n_times, n_nodes), columns follow "nodes"
+    "currents": dict,     # {component_name: ndarray of shape (n_times,)}
+}
+```
+
+### `Component` (`components/base.py`, abstract)
+
+```python
+Component(name, nodes)
+```
+
+Sets `name` and `nodes` (as a tuple). `ValueError` unless there are exactly two distinct terminals.
+
+| Member | Behavior |
+| --- | --- |
+| `validate_parameter(name, value, minimum=None, strict=True)` (static) | Returns `value`. `TypeError` if not a real scalar, `ValueError` if not finite or below `minimum` (`strict=True` also rejects equality). Booleans are accepted. |
+| `current(voltage, **kwargs)` (abstract) | Every subclass must implement it, even if only to raise. |
+| `voltage(current, **kwargs)` | Base raises `NotImplementedError`. |
+| `differential_conductance(voltage, **kwargs)` | Central difference of `current` with step `max(abs(voltage) * 1e-6, 1e-8)`. |
+| `state_derivative(voltage, **kwargs)` | Base returns `None`. The solver never calls it. |
+| `get_parameters() -> dict` | Instance attributes that are numbers, excluding `name` and `nodes`. |
+| `set_parameter(parameter, value)` | `ValueError` if the name is not in `get_parameters()`. Checks only real and finite (no minimum), then assigns. Subclasses add bounds. |
+| `__repr__` | Class name, name, nodes. |
+
+### Two-terminal components
+
+| Class and constructor | Parameters (bounds) | Methods | `set_parameter` names |
+| --- | --- | --- | --- |
+| `Resistor(name, nodes, resistance)` | `resistance > 0` | `current(voltage)` = `V/R`; `voltage(current)` = `I*R`; `conductance()` = `1/R` | `resistance` |
+| `Capacitor(name, nodes, capacitance)` | `capacitance > 0` | `current(voltage, dv_dt=0.0)` = `C*dv_dt` (`voltage` unused) | `capacitance` |
+| `Inductor(name, nodes, inductance)` | `inductance > 0` | `voltage(current, di_dt=0.0)` = `L*di_dt`; `current(voltage)` raises `NotImplementedError` | `inductance` |
+| `VoltageGate(name, nodes, V_threshold, resistance)` | `V_threshold >= 0`, `resistance > 0` | see below | `V_threshold`, `resistance` |
+
+All `current` and `voltage` methods above also accept and ignore `**kwargs`.
+
+`VoltageGate`:
+
+- `current(voltage)`: `0.0` if `abs(voltage) <= V_threshold`, else `(voltage - sign(voltage) * V_threshold) / resistance`.
+- `differential_conductance(voltage)`: `0.0` inside or at the threshold, else `1/resistance`.
+
+### Sources (`components/sources.py`)
+
+```python
+VoltageSource(name, nodes, voltage)  # number or callable f(t)
+CurrentSource(name, nodes, current)  # number or callable f(t)
+```
+
+- The constructor argument is stored as `voltage_source` / `current_source`. `voltage` and `current` are methods.
+- `VoltageSource.voltage(current=None, t=0.0)` returns the validated source value. `VoltageSource.current(voltage)` raises `NotImplementedError` (the solver finds it).
+- `CurrentSource.current(voltage=None, t=0.0)` returns the validated source value.
+- `set_parameter` accepts only `"voltage_source"` / `"current_source"`, with a number or callable.
+- `get_parameters()` includes a constant source value and is empty for a callable one.
+- A callable returning NaN or inf raises `ValueError` during the run (no time-step retry).
+
+### Memristors (`components/memristors.py`)
+
+State `x` is in `[0, 1]`. Both models use `R(x) = Ron * x + Roff * (1 - x)`, so `x=1` is low resistance.
+
+`MemristorModel(**parameters)` (abstract), stored in `self.parameters`:
+
+| Member | Behavior |
+| --- | --- |
+| `resistance(state)` (abstract) | Ohms. |
+| `state_derivative(voltage, state)` (abstract) | `dx/dt` in 1/s. |
+| `current(voltage, state)` | `voltage / resistance(state)`; resistance must be positive. |
+| `set_parameter(parameter, value)` | `ValueError` if unknown. Checks only real and finite. Does not rerun `validate_parameters`. |
+
+`LinearDriftModel(Ron, Roff, mu_v, D)`: all `> 0`, `Roff > Ron`. `mu_v` is mobility in m²/(V·s), `D` is device thickness in m. `state_derivative = (mu_v * Ron / D**2) * current(voltage, state)`. No window function or state clamping.
+
+`ThresholdModel(Ron, Roff, k, V_threshold)`: `Ron, Roff, k > 0`, `V_threshold >= 0`, `Roff > Ron`. `k` is in 1/(V·s). `state_derivative` is `0.0` if `abs(voltage) <= V_threshold`, else `k * (abs(voltage) - V_threshold) * sign(voltage)`. No state clamping.
+
+Both also define `validate_parameters()` (checks the bounds above), `resistance(state)` (`ValueError` outside `[0, 1]`) and `state_derivative(voltage, state)`.
+
+`Memristor(name, nodes, model, state=0.5)`:
+
+| Member | Behavior |
+| --- | --- |
+| `current(voltage)` | `model.current(voltage, self.state)` |
+| `state_derivative(voltage)` | `model.state_derivative(voltage, self.state)` |
+| `get_parameters()` | `{"model.<key>": value, ..., "state": state}` |
+| `set_parameter(parameter, value)` | `"state"` (in `[0, 1]`) or `"model.<key>"`; the latter reruns `model.validate_parameters()` if present. |
+
+Neither method advances `state`.
+
+### `TransientSolver` (`solver.py`)
+
+```python
+TransientSolver(circuit, current_tolerance=1e-12, voltage_tolerance=1e-10,
+                relative_tolerance=1e-6, max_iterations=100, max_subdivisions=8)
+```
+
+`ValueError` for non-positive tolerances, `max_iterations < 1` or `max_subdivisions < 0`. `NotImplementedError` if the circuit contains a `Memristor`. Then `_check_topology()` raises `ValueError` for:
+
+- A loop made only of ideal voltage sources (including two in parallel), whatever their values.
+- A non-ground node with no path to ground through any component other than a current source.
+
+`Simulation(circuit)` raises these too, since it builds the solver. An empty circuit passes.
+
+At construction it caches `nodes`, `voltage_sources`, `inductors`, `branch_components` (sources then inductors), `node_indices`, `branch_indices` (by name), `n_nodes`, `n_branches`, `n_unknowns`. The component list itself is read live. **Do not change circuit topology after constructing a solver or `Simulation`.**
+
+Public method:
+
+```python
+solve_transient(time, initial_voltages=None) -> dict  # see result dictionary
+```
+
+- `time`: 1-D, at least two points, finite, strictly increasing (`ValueError`).
+- `initial_voltages`: `{node: volts}`. Omitted nodes are 0 V. Unknown nodes and non-finite values raise `ValueError`; ground may only be 0.
+- Initial node voltages must satisfy every voltage source at `time[0]` (`rtol=1e-7`, `atol=voltage_tolerance`), otherwise `ValueError`. So a source that is nonzero at `t0` requires `initial_voltages`.
+- Initial capacitor voltages come from the initial node voltages. **Initial inductor currents are always 0** and cannot be set.
+- Index 0 is the initial condition, not a solved point: voltage source, inductor and capacitor currents are reported as 0; other components are evaluated from the initial voltages.
+
+Private methods (`x` = node voltages followed by branch currents):
+
+| Method | Role |
+| --- | --- |
+| `_check_topology()` | Union-find checks described above; run once at construction. |
+| `_node_index(node)` | Index into `x`, `None` for ground, `ValueError` if unknown. |
+| `_node_voltage(node, x)` | Node voltage, `0.0` for ground. |
+| `_add_current(residual, jacobian, nodes, current, conductance)` | Stamps a voltage-dependent or fixed current into the KCL rows. |
+| `_add_branch_current(residual, jacobian, nodes, index, current)` | Stamps a branch-current unknown into the KCL rows. |
+| `_differential_conductance(component, voltage)` | Uses `component.differential_conductance` (finite difference if absent). If the component has `V_threshold` and `abs(voltage)` is at it, uses a central difference. `ValueError` if non-finite. |
+| `_assemble(x, t, dt, previous_voltages, previous_inductor_currents)` | Returns `(residual, jacobian, scales)`. |
+| `_residual_norm(residual, scales)` | `max(abs(residual) / scales)`; converged when `<= 1`. |
+| `_newton_solve(x, t, dt, previous_voltages, previous_inductor_currents)` | Damped Newton on the scaled system. Returns `x` or raises `RuntimeError`. |
+| `_update_history(x)` | Returns `(capacitor_voltages, inductor_currents)`, dicts keyed by name. |
+| `_advance(x, t_start, t_stop, previous_voltages, previous_inductor_currents, depth=0)` | One step; on `RuntimeError`, splits it in half recursively up to `max_subdivisions`. Returns `(x, previous_voltages, previous_inductor_currents, dt)` for the **last accepted substep**, which `solve_transient` passes to `_component_currents`. |
+| `_component_currents(x, t, previous_voltages, previous_inductor_currents, dt=None)` | Current of every component; capacitor current is 0 when `dt is None`. |
+
+Numerics:
+
+- Modified nodal analysis with backward Euler. A KCL row is the sum of currents **leaving** the node.
+- Source row: `V - Vs(t) = 0`. Inductor row: `V - L * (I - I_prev) / dt = 0`. Capacitor: `I = C * (V - V_prev) / dt`, conductance `C/dt`, no branch unknown.
+- Sources and inductors evaluate at the end of the step.
+- Current-row scale: `current_tolerance` plus `relative_tolerance * abs(I)` for each attached component. Voltage-row scale: `voltage_tolerance` plus `relative_tolerance` times `abs(Vs)` (source) or `max(abs(V), abs(L dI/dt))` (inductor).
+- Damping halves the Newton step up to 24 times; a trial is accepted if its norm is `< norm * (1 - 1e-4 * damping)` or `<= 1`.
+- Dense `np.linalg.solve`; a singular matrix becomes `RuntimeError`.
+
+`_assemble` and `_component_currents` dispatch by `isinstance` in this order: `VoltageSource`, `Inductor`, `Capacitor` (in `_assemble`), `CurrentSource`, then a generic branch. The generic branch (resistor, gate, any new memoryless component) calls `component.current(voltage)` **without `t`**.
+
+### Parameter fitting
+
+```python
+calculate_residual(parameters, simulation_function, data, model_args=(),
+                   model_kwargs=None, scales=None, weights=None, masks=None) -> ndarray
+
+optimize_parameters(simulation_function, parameters, data, model_args=(),
+                    model_kwargs=None, scales=None, weights=None, masks=None,
+                    bounds=(-np.inf, np.inf), method="trf", loss="linear",
+                    f_scale=1.0, x_scale="jac", max_nfev=None,
+                    verbose=0) -> scipy.optimize.OptimizeResult
+```
+
+`simulation_function(parameters, *model_args, **model_kwargs)` receives a 1-D float array and returns a dict of arrays. It should build a fresh circuit on each call.
+
+`calculate_residual`:
+
+- `data`: non-empty dict `{channel: array}`. `parameters` must be 1-D and finite.
+- For each channel in `data`: `(simulated - experimental) / scale * sqrt(weight)`, flattened, then concatenated in `data` order. Extra simulated channels are ignored.
+- `scales[channel]`: broadcastable, positive, default 1. `weights[channel]`: positive scalar, default 1. `masks[channel]`: broadcastable boolean, `True` = include. Non-finite experimental points are always excluded.
+- Errors: `TypeError` (function not callable, or result not a dict), `KeyError` (missing channel), `ValueError` (bad input, shape mismatch, no valid points, non-finite simulation, bad scale or weight).
+
+`optimize_parameters` requires a non-empty, 1-D, finite initial guess, wraps `calculate_residual` in an inner `objective(parameter_values)`, and calls `least_squares`. The fitted values are in `result.x`. It does not expose `diff_step` or `ftol`/`xtol`/`gtol`.
+
+### Demo scripts
+
+`memcircuitsim/test.py` fits a source, inductor and voltage gate circuit to noisy synthetic data. It runs at import time and opens plots. Its functions:
+
+- `simulate_voltage_gate_inductor(parameters, time, frequency) -> {"voltage", "current"}`, where `parameters = [log10 L, log10 R, V_threshold, log10 Vmax, phase]`.
+- `plot_results(time, voltage_data, current_data, model_data, frequency, title, model_label)`.
+
+`test.ipynb` plots a capacitor, gate, capacitor series circuit (including period-averaged I-V at 25, 50 and 200 MHz) and a parallel RC circuit.
+
+## Known issues
+
+Do not rely on this behavior, and do not fix it as a side effect of unrelated work; tell the user if it affects the task. Remove an entry when it is fixed and has a regression test.
+
+1. **Invalid memristor model updates are not rolled back** (deferred to the memristor work). `Memristor.set_parameter("model.Ron", bad)` can raise and still leave the bad value. `MemristorModel.set_parameter` called directly accepts values such as a negative `Ron`.
+2. **The topology check is structural only.** A node tied to ground only through voltage gates passes, but is undetermined while they are inside their thresholds. It may then raise `RuntimeError` or keep its previous value.
+
+## Adding functionality
+
+### New memoryless two-terminal component
+
+1. Add a module in `components/`, subclass `Component`, validate in `__init__` and `set_parameter`, implement `current(voltage, **kwargs)`.
+2. Override `differential_conductance` if the law is piecewise or has a cheap exact derivative.
+3. Export it in `components/__init__.py`.
+4. The generic solver branch handles it. Note that any `V_threshold` attribute triggers the threshold-derivative logic.
+
+### New dynamic, stateful or time-dependent component
+
+The generic branch is not enough. Check every one of:
+
+- `TransientSolver.__init__` (branch or state unknowns, indices).
+- `_assemble` (residual, Jacobian, scales).
+- `_update_history`, and its use in `_advance` and `solve_transient` (history changes only after an accepted step).
+- `_component_currents`.
+- `_check_topology`, if the component does not provide a path to ground (as with current sources).
+- Initial conditions in `solve_transient`.
+- Subclass order in the `isinstance` chains.
+
+### Memristor support
+
+State must be part of the transient solution with its own history, like capacitor and inductor history. Do not mutate `Memristor.state` inside Newton iterations (rejected trials and subdivided steps would corrupt it), and do not simulate it as a fixed resistor. Decide with the user how state bounds are enforced (the models do not clamp) and whether state appears in the result dictionary. Remove the `NotImplementedError` only when this is complete and tested.
 
 ## Working agreement for agents
 
 Before editing:
 
-1. Read the relevant source files, especially `base.py`, the component being changed, `solver.py`, and existing tests.
-2. Check abstract methods and method signatures before implementing a component. A subclass must implement every required abstract method.
-3. Trace how a component is assembled and how its current, voltage, and state are recorded by the solver.
-4. Identify the sign convention and units used by the surrounding code.
+1. Read the files you will change and their tests.
+2. Check abstract methods and signatures.
+3. Trace how the component is assembled and how current, voltage and state are recorded.
+4. Confirm sign conventions and units.
 5. Make the smallest change that solves the task.
 
 While editing:
 
-- Preserve existing public APIs unless the task requires an API change.
-- Do not rename public classes, methods, arguments, or result keys without a clear reason.
-- Do not rewrite unrelated code or reformat whole files.
-- Do not add a dependency without explaining why it is needed. Prefer the Python standard library and NumPy.
-- Do not silently change physical assumptions, integration methods, solver tolerances, or component sign conventions.
-- Do not make tests pass by weakening assertions or relaxing tolerances without a numerical justification.
-- Do not claim that a component or circuit configuration is supported unless the solver actually handles it.
-- If a feature is not implemented, fail explicitly with a useful error rather than returning plausible but incorrect results.
-
-After editing:
-
-1. Run the narrowest relevant test file first.
-2. Run the full test suite when practical.
-3. Report the exact commands run and whether they passed.
-4. State any tests not run and any known limitations.
+- Preserve public APIs, names and result keys unless the task requires a change.
+- Do not rewrite or reformat unrelated code.
+- Do not add a dependency without explaining why. Prefer the standard library and NumPy.
+- Do not silently change physical assumptions, integration method, tolerances or sign conventions.
+- Unsupported features must fail with a clear error, never return plausible wrong results.
+- Do not clip invalid values, suppress singular-matrix errors, mask them with pseudoinverses or added diagonal terms, or treat non-convergence as success.
+- Keep the solver responsible for integration; do not put it in components.
 
 ## Python style
 
-Follow PEP 8 unless an existing local convention is already established.
+- PEP 8, four spaces, `snake_case`, `PascalCase` classes, `UPPER_SNAKE_CASE` constants.
+- Imports at the top: standard library, third-party, local.
+- Descriptive names; `R`, `C`, `L`, `V` only where they clarify equations or short test setups.
+- Type hints on new public functions when types are clear; no annotation-only churn.
+- No unnecessary classes, layers, factories or decorators.
+- Short section comments (`# Components`, `# Circuit`, `# Results`), no decorative banners.
+- Comments go above the code and explain why (signs, discretization, scaling, initial conditions), not what.
+- NumPy-style docstrings (`Parameters`, `Returns`, `Raises`) with units and sign conventions for new public APIs.
 
-- Use four spaces for indentation.
-- Use `snake_case` for functions, methods, variables, and module names.
-- Use `PascalCase` for classes.
-- Use `UPPER_SNAKE_CASE` for module-level constants.
-- Keep imports at the top of the file and group them as standard library, third-party, then local imports, with blank lines between groups.
-- Prefer explicit, descriptive variable names. Use conventional circuit symbols (`R`, `C`, `L`, `V`) only where they make equations or short test setups clearer.
-- Keep functions focused. Avoid one-letter names except for conventional mathematical quantities in short equations or tests.
-- Add type hints to new public functions and methods when the types are clear. Do not introduce broad annotation-only changes to unrelated code.
-- Avoid unnecessary classes, inheritance layers, factories, decorators, and helper abstractions.
+## Testing
 
-## Comments and docstrings
+Use `pytest`, `pytest.mark.parametrize` and `np.testing.assert_allclose`.
 
-Use comments consistently. Comments should explain intent, assumptions, or non-obvious numerical/physical reasoning—not narrate each line of code.
+- Component tests: constitutive equations, defaults, updates, invalid values (and that a failed update leaves the old value).
+- Circuit tests: series/parallel equivalence, KCL, KVL, transients.
+- Solver tests: initialization, source constraints, convergence, singular topologies, subdivision.
+- Compare against the **backward Euler** discrete solution, for example `q = 1 / (1 + dt / tau)` for an RC step. Use time-step refinement to test convergence to the continuous solution.
+- Skip index 0 when checking source or capacitor currents.
+- Cover positive, negative and zero excitation and small and large magnitudes.
+- Choose `rtol`/`atol` from the physical scale. Never loosen them just to pass.
+- Add a regression test for every numerical bug fixed.
 
-### Section comments
+Existing helpers (each local to its test file):
 
-Use short section comments to divide a file into logical parts, matching this style:
+| File | Helper |
+| --- | --- |
+| `test_resistor.py` | `simulate_resistor_network(voltage, resistors)` |
+| `test_capacitors.py` | `simulate_capacitor_network(capacitors, voltage, initial_voltages)` |
+| `test_inductors.py` | `simulate_inductor_network(inductors, voltage_slope, initial_voltages)`, `expected_inductor_current(inductance, voltage_slope)` |
+| `test_combinations.py` | `simulate_circuit(components, source_voltage, dt, n_steps, initial_voltages)` |
 
-```python
-# Components
-
-# Circuit
-
-# Simulation
-
-# Results
-```
-
-Use sentence case or concise title case consistently. Do not add decorative banners, repeated separator characters, or long comment art.
-
-### Inline comments
-
-- Put a comment above the code it explains.
-- Explain *why* a step is needed, especially for sign conventions, discretization, numerical scaling, and initial conditions.
-- Remove comments that merely restate the next line.
-- Keep comments current when code changes.
-
-Good:
-
-```python
-# Backward Euler uses the previous-step capacitor voltage.
-current = capacitance * (voltage - previous_voltage) / dt
-```
-
-Avoid:
-
-```python
-# Calculate current.
-current = capacitance * (voltage - previous_voltage) / dt
-```
-
-### Docstrings
-
-- Add docstrings to new public classes and public methods when their behavior is not self-evident.
-- Use a consistent NumPy-style docstring format for scientific APIs: a brief summary, then `Parameters`, `Returns`, and `Raises` sections when applicable.
-- Document units for physical quantities (for example, `resistance : float`, `Resistance in ohms.`).
-- Document sign conventions and whether a quantity is instantaneous, a time derivative, or a stored state.
-- Do not add verbose docstrings to trivial private helpers.
-
-Example:
-
-```python
-def voltage(self, current, di_dt=0.0, **kwargs):
-    """Calculate the inductor voltage.
-
-    Parameters
-    ----------
-    current : float
-        Current through the inductor, in amperes.
-    di_dt : float, optional
-        Time derivative of current, in amperes per second.
-
-    Returns
-    -------
-    float
-        Voltage from the first terminal to the second terminal, in volts.
-    """
-```
-
-## Component conventions
-
-All ordinary two-terminal components use the existing `Component` base class and its established constructor and validation API.
-
-- Preserve the component terminal order in `nodes=(node1, node2)`.
-- Define positive component voltage as `V(node1) - V(node2)`.
-- Define positive component current as flowing from `node1` to `node2`.
-- Keep parameter validation in the component and use `validate_parameter()` / `set_parameter()` consistently with the base class.
-- Inspect the base class to determine whether a parameter boundary is strict. Tests must agree with the actual documented validation contract.
-- Do not let a component method pretend to calculate a dynamic quantity from insufficient instantaneous information.
-
-Typical ideal component relations:
-
-- Resistor: `I = V / R`.
-- Capacitor: `I = C * dV/dt`.
-- Inductor: `V = L * dI/dt`.
-
-The component methods express constitutive relations. The transient solver may discretize these relations; tests of solver output should use the solver's actual integration scheme when checking discrete numerical results.
-
-Stateful components, especially memristors, require explicit state initialization, state evolution, and coupling to the electrical equations. Do not implement them as memoryless resistors or add a placeholder solver path that returns incorrect results.
-
-## Circuit and solver conventions
-
-- The circuit ground node is `circuit.ground` (normally `"0"`) and has zero voltage.
-- Reusing a node name means the terminals are electrically connected.
-- The solver uses modified nodal analysis (MNA): node voltages and the required branch-current unknowns are solved together.
-- Current sign convention: positive current leaves the first terminal and enters the second terminal.
-- Preserve this convention in residual assembly, reported component currents, KCL tests, and plots.
-- Ideal voltage sources impose voltage constraints and have branch-current unknowns.
-- Inductors require branch-current unknowns in the current MNA formulation.
-- Capacitor and inductor history terms must be updated only after an accepted time step.
-- The current transient implementation uses backward Euler for capacitor and inductor time derivatives. Do not compare it directly to a continuous-time solution at finite `dt` without accounting for discretization error.
-- Initial node voltages must satisfy ideal voltage-source constraints at the initial time. Check how capacitor voltages and inductor currents are initialized before changing initialization behavior.
-- Floating nodes, conflicting ideal sources, and singular topologies should produce useful errors; do not mask them with arbitrary diagonal terms or pseudoinverses.
-- Any change to residual scaling, tolerances, Jacobian assembly, damping, or time-step subdivision must be justified and tested on multiple circuit types.
-
-## Testing conventions
-
-Use `pytest`, `pytest.mark.parametrize`, and NumPy assertions.
-
-Organize tests by behavior:
-
-- Component tests: constitutive equations, defaults, parameter updates, invalid parameters, and edge cases.
-- Circuit tests: series/parallel equivalence, current and voltage division, KCL, KVL, and transient responses.
-- Solver tests: initialization, source constraints, convergence, singular topologies, time-step handling, and comparison with analytical or discrete reference solutions.
-
-Test representative cases:
-
-- Positive, negative, and zero excitation where physically valid.
-- Small and large parameter magnitudes.
-- Boundary and invalid parameter values.
-- Both series and parallel topologies.
-- Initial conditions and transient behavior.
-
-For numerical assertions:
-
-- Prefer `np.testing.assert_allclose()` for arrays and floating-point values.
-- Choose `rtol` and `atol` based on the physical scale and expected numerical error.
-- Do not use a large `atol` that makes a near-zero result meaningless.
-- Do not loosen tolerances just to make a failing test pass.
-- For backward-Euler simulations, compare against a backward-Euler discrete reference when testing the implementation itself. Use time-step refinement when testing convergence toward a continuous solution.
-- Check KCL and KVL independently of individual component equations where possible.
-- Give tests descriptive names that state the behavior being checked.
-- Keep test helper functions small and specific; avoid hiding important topology or initial conditions in complicated fixtures.
-
-## Numerical correctness requirements
-
-Numerical code must be treated as physics code, not just code that runs.
-
-- Keep units explicit in variable names or docstrings when ambiguity is possible.
-- Keep residual rows dimensionally consistent; current equations use current scales and voltage constraints use voltage scales.
-- Separate absolute and relative tolerances. Relative scaling must be based on a defensible characteristic magnitude and must not cause a large residual to be accepted merely because the scale grew with the residual.
-- Check both residual convergence and the resulting physical constraints (KCL, KVL, source equations, and component laws).
-- Do not silently clip invalid values, suppress singular-matrix errors, or treat non-convergence as success.
-- When a solver test fails, identify the failing equation and inspect residuals, Jacobian entries, units, and sign conventions before changing tolerances.
-- Add regression tests for every numerical bug fixed.
+Each helper adds `V1` between `n1` and ground. `test_solver.py` has no helpers. There are no dedicated tests yet for `VoltageGate` or `CurrentSource` behavior, memristors, parameter fitting or `Circuit` errors, and solver coverage is limited to subdivision and topology.
 
 ## Commands
 
-Run commands from the repository root.
+From the repository root:
 
 ```bash
-# Install the package in editable mode, if it is not already installed.
-python -m pip install -e .
-
-# Run the complete test suite.
+python -m pip install -e ".[dev]"
 pytest -v
-
-# Stop at the first failure and show a detailed traceback.
 pytest -x -vv --tb=long
-
-# Run one test module.
-pytest -v tests/test_resistors.py
+pytest -v tests/test_resistor.py
+python memcircuitsim/test.py   # fitting demo; set MPLBACKEND=Agg when headless
 ```
 
-If the actual test directory or package layout differs, inspect it and use the repository's existing convention rather than creating a second test layout.
+Baseline: 96 tests pass.
 
 ## Completion summary
 
-When finishing a task, report:
-
-- What changed and why.
-- Which files changed.
-- Tests and commands run, including pass/fail status.
-- Any remaining limitations or follow-up work.
-
-Do not claim tests passed unless they were actually executed and passed.
+Report what changed and why, the files changed (including this one), the exact commands run with pass/fail status, anything not run, and remaining limitations. Never claim a test passed unless it ran and passed.

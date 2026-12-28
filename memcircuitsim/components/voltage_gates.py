@@ -1,8 +1,5 @@
-
 import numpy as np
-
 from .base import Component
-
 
 class VoltageGate(Component):
 
