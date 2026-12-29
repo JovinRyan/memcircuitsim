@@ -8,7 +8,8 @@ def calculate_residual(
     model_kwargs=None,
     scales=None,
     weights=None,
-    masks=None
+    masks=None,
+    x_key="time"
 ):
     """
     Calculate the combined residual between simulated and experimental data.
@@ -23,7 +24,9 @@ def calculate_residual(
         containing simulated measurement arrays.
 
     data : dict
-        Dictionary containing arrays.
+        Dictionary containing experimental arrays. If it contains x_key,
+        that entry is the x axis of the other channels, and the simulation
+        is linearly interpolated onto it.
 
     model_args : tuple, optional
         Additional positional arguments passed to the simulation function.
@@ -41,6 +44,10 @@ def calculate_residual(
 
     masks : dict, optional
         Boolean masks specifying which data points to include.
+
+    x_key : str, optional
+        Name of the x-axis entry. The simulation must return it too,
+        strictly increasing and covering the experimental range.
 
     Returns
     -------
@@ -81,8 +88,43 @@ def calculate_residual(
         )
 
     residuals = []
+    experimental_x = None
+
+    if x_key in data:
+
+        if x_key not in model_data:
+            raise KeyError(f"Simulation results are missing '{x_key}'.")
+
+        experimental_x = np.asarray(data[x_key], dtype=float)
+        simulated_x = np.asarray(model_data[x_key], dtype=float)
+
+        if experimental_x.ndim != 1 or simulated_x.ndim != 1:
+            raise ValueError(f"'{x_key}' must be one-dimensional.")
+
+        if (
+            not np.all(np.isfinite(experimental_x))
+            or not np.all(np.isfinite(simulated_x))
+            or np.any(np.diff(simulated_x) <= 0)
+        ):
+            raise ValueError(
+                f"'{x_key}' must be finite, and increasing in the simulation."
+            )
+
+        # Allow only round-off outside the range; never extrapolate.
+        tolerance = 1e-9 * (simulated_x[-1] - simulated_x[0])
+
+        if (
+            np.any(experimental_x < simulated_x[0] - tolerance)
+            or np.any(experimental_x > simulated_x[-1] + tolerance)
+        ):
+            raise ValueError(
+                f"Experimental '{x_key}' is outside the simulated range."
+            )
 
     for channel, experimental_data in data.items():
+
+        if experimental_x is not None and channel == x_key:
+            continue
 
         if channel not in model_data:
             raise KeyError(
@@ -98,6 +140,22 @@ def calculate_residual(
             model_data[channel],
             dtype=float
         )
+
+        if experimental_x is not None:
+
+            if (
+                experimental_data.shape != experimental_x.shape
+                or simulated_data.shape != simulated_x.shape
+            ):
+                raise ValueError(
+                    f"'{channel}' does not match the length of '{x_key}'."
+                )
+
+            simulated_data = np.interp(
+                experimental_x,
+                simulated_x,
+                simulated_data
+            )
 
         if experimental_data.shape != simulated_data.shape:
             raise ValueError(
@@ -182,5 +240,8 @@ def calculate_residual(
         residual *= np.sqrt(weight)
 
         residuals.append(residual.ravel())
+
+    if not residuals:
+        raise ValueError("data has no measurement channels.")
 
     return np.concatenate(residuals)

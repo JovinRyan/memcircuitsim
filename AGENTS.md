@@ -39,7 +39,6 @@ Priorities:
 ├── README.md
 ├── pyproject.toml
 ├── .gitignore
-├── test.ipynb                       # interactive simulation examples; not a pytest test
 ├── memcircuitsim/                   # namespace package; no root __init__.py
 │   ├── circuit.py                   # Circuit
 │   ├── simulation.py                # Simulation
@@ -55,6 +54,8 @@ Priorities:
 │   │   ├── voltage_gates.py         # VoltageGate
 │   │   └── memristors.py            # MemristorModel and memristor classes
 │   ├── parameter_fitting/
+│   │   ├── __init__.py              # fitting re-exports (imports SciPy)
+│   │   ├── fitting.py               # fit_circuit, Dataset, FitParameter, FitResult
 │   │   ├── residual.py              # calculate_residual
 │   │   └── optimize_parameters.py   # optimize_parameters
 │   └── visualization/
@@ -67,10 +68,11 @@ Priorities:
     ├── test_resistor.py
     ├── test_capacitors.py
     ├── test_inductors.py
-    └── test_combinations.py
+    ├── test_combinations.py
+    └── test_fitting.py
 ```
 
-There is currently no `tests/test_solver.py`. The notebook and `memcircuitsim/test.py` are examples/demonstrations, not pytest test modules.
+There is currently no `tests/test_solver.py`. `memcircuitsim/test.py` is a demonstration (multi-frequency `fit_circuit`), not a pytest module.
 
 ## Imports and dependencies
 
@@ -97,8 +99,10 @@ from memcircuitsim.components import (
     ThresholdModel,
 )
 
-from memcircuitsim.parameter_fitting.residual import calculate_residual
-from memcircuitsim.parameter_fitting.optimize_parameters import optimize_parameters
+from memcircuitsim.parameter_fitting import (
+    Dataset, FitParameter, FitResult, fit_circuit,
+    calculate_residual, optimize_parameters,
+)
 
 from memcircuitsim.visualization import (
     draw_circuit,
@@ -107,19 +111,9 @@ from memcircuitsim.visualization import (
 )
 ```
 
-`pyproject.toml` currently declares:
+`pyproject.toml` declares Python `>=3.10`, NumPy as the only runtime dependency, and the extras `fitting` (SciPy), `visualization` (Matplotlib, Schemdraw) and `dev` (pytest).
 
-- Python `>=3.10`
-- NumPy as the only runtime dependency
-- setuptools package discovery for `memcircuitsim*`
-
-Optional functionality requires additional packages:
-
-- Parameter fitting: SciPy
-- Plotting: Matplotlib
-- Schematics: Schemdraw
-
-`memcircuitsim.visualization.__init__` imports both `plots` and `schematic`; `schematic.py` imports Schemdraw at module import time. Consequently, importing `memcircuitsim.visualization` currently requires Schemdraw even if the caller only wants a plotting helper. Do not claim optional dependencies are declared as extras: they are not currently configured in `pyproject.toml`.
+`memcircuitsim.visualization` imports Schemdraw at import time, even if only a plotting helper is wanted.
 
 ## Global conventions
 
@@ -346,12 +340,35 @@ r=\frac{y_{\mathrm{sim}}-y_{\mathrm{data}}}{s}\sqrt{w}.
 - `weights` are positive, finite scalar channel weights; default is 1.
 - `masks` are broadcastable Boolean arrays; `True` includes a data point.
 - Non-finite experimental data points are excluded.
-- Simulated and experimental channel shapes must match.
+- Signature ends with `x_key="time"`. If `data` has `x_key`, the simulation must return it too (1-D, increasing); channels are linearly interpolated onto the data x values. No extrapolation (`ValueError`). The x entry itself is not a residual.
+- Without `x_key` in `data`, simulated and experimental channel shapes must match.
 - Missing simulated channels raise `KeyError`.
 
 `optimize_parameters()` wraps this residual in SciPy's `least_squares` and returns an `OptimizeResult`; fitted parameters are in `result.x`.
 
 Do not create plots or schematics inside a simulation function used by the optimizer. Such a function can be called many times. Generate final plots and draw the final fitted circuit after optimization.
+
+### `fit_circuit` (`parameter_fitting/fitting.py`)
+
+```python
+FitParameter(initial, lower, upper, log=None)   # log=None means lower > 0
+Dataset(time, voltage=None, current=None, sources={}, initial_voltages=None,
+        max_dt=None, weight=1.0, name="")
+FitResult(values, circuits, predictions, optimization)
+fit_circuit(circuit, parameters, datasets, voltage_nodes=None,
+            current_component=None, setup=None, scales=None,
+            **least_squares_options) -> FitResult
+```
+
+- `parameters` keys: `"component.parameter"` (split at the first dot) or a free name without a dot, usable only through `setup(circuit, values, dataset)`.
+- `datasets`: one `Dataset` or a sequence; all share the fitted values.
+- Each evaluation deep-copies `circuit`, applies `dataset.sources`, then the values, then `setup`. The caller's circuit is not modified.
+- Simulation grid: uniform from `time[0]` to `time[-1]`, step `<= max_dt`; default `max_dt` is the smaller of the median sample spacing and span/1000.
+- Initial node voltages are derived from voltage sources connected to ground (directly or stacked) at `time[0]`; `initial_voltages` supplies others. Inductor currents start at 0, so data must start from rest or a matching state.
+- Current samples before the second grid point are masked out.
+- Residual scale per channel and dataset: `scales[channel]`, else the RMS of that dataset's data. `Dataset.weight` multiplies the squared residual. Datasets with more samples weigh more.
+- Defaults `diff_step=1e-6`, `x_scale="jac"`; other keyword arguments go to `least_squares`. Simulation errors propagate and abort the fit.
+- Helpers: `_build_circuit`, `_initial_voltages`, `_time_grid`, `_simulate`.
 
 ## Visualization
 
@@ -442,9 +459,9 @@ The current test files cover:
 - `test_inductors.py`: inductor behavior.
 - `test_combinations.py`: RC, RL, and RLC circuit behavior, KCL/KVL checks, and a forced time-step subdivision case.
 
-There are currently no dedicated pytest modules for visualization, parameter fitting, or memristor models. Add tests when extending those areas.
+`test_fitting.py` covers residual interpolation and `fit_circuit`. There are no dedicated pytest modules for visualization, `optimize_parameters`, or memristor models. Add tests when extending those areas.
 
-`test.ipynb` is an interactive notebook. `memcircuitsim/test.py` is an executable fitting demonstration that generates synthetic voltage/current data, fits a voltage-gated inductor model, plots results, and draws the optimized circuit. It is not a unit-test module and should not be imported by tests.
+`memcircuitsim/test.py` fits a voltage-gated inductor to synthetic data at 25, 50 and 100 MHz, then plots and draws it. Do not import it from tests.
 
 ## Development guidance
 
