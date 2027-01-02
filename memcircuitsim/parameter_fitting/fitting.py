@@ -271,10 +271,11 @@ def fit_circuit(
     current_component: str | None = None,
     setup: Callable | None = None,
     scales: dict | None = None,
+    max_nfev: int = 1000,
     **least_squares_options,
 ) -> FitResult:
     """Fit shared circuit parameters to one or more datasets.
- 
+
     Parameters
     ----------
     circuit : Circuit
@@ -293,13 +294,16 @@ def fit_circuit(
     scales : dict, optional
         {"voltage": V, "current": A} residual scales, such as noise levels.
         Defaults to the RMS of each dataset channel.
+    max_nfev : int, optional
+        Maximum number of function evaluations. Defaults to 1000.
     **least_squares_options
-        Passed to scipy.optimize.least_squares (bounds and x0 excluded).
- 
+        Passed to scipy.optimize.least_squares (bounds, x0 and max_nfev
+        excluded).
+
     Returns
     -------
     FitResult
- 
+
     Raises
     ------
     ValueError
@@ -308,96 +312,96 @@ def fit_circuit(
         If a simulation does not converge.
     """
     # Input checks
- 
+
     if isinstance(datasets, Dataset):
         datasets = [datasets]
- 
+
     datasets = list(datasets)
- 
+
     if not parameters or not datasets:
         raise ValueError("Provide at least one parameter and one dataset.")
- 
+
     for key in parameters:
- 
+
         if "." in key:
             name, parameter = key.split(".", 1)
- 
+
             if parameter not in circuit.get_component(name).get_parameters():
                 raise ValueError(f"Unknown parameter: {key}")
- 
+
         elif setup is None:
             raise ValueError(f"Free parameter {key} needs a setup function.")
- 
+
     for dataset in datasets:
- 
+
         if dataset.voltage is not None and voltage_nodes is None:
             raise ValueError("voltage_nodes is required for voltage data.")
- 
+
         if dataset.current is not None and current_component is None:
             raise ValueError("current_component is required for current data.")
- 
+
         if not np.isfinite(dataset.weight) or dataset.weight <= 0:
             raise ValueError("Dataset weights must be positive and finite.")
- 
+
     if voltage_nodes is not None:
         known_nodes = {circuit.ground, *circuit.nodes}
- 
+
         if len(voltage_nodes) != 2 or not known_nodes.issuperset(voltage_nodes):
             raise ValueError("voltage_nodes must be two circuit nodes.")
- 
+
     if current_component is not None:
         circuit.get_component(current_component)
- 
+
     # Parameter encoding and residuals
- 
+
     keys = list(parameters)
     specs = [parameters[key] for key in keys]
- 
+
     def encode(spec, value):
         return np.log10(value) if spec.log else value
- 
+
     def decode(vector):
         return {
             key: float(10**x if spec.log else x)
             for key, spec, x in zip(keys, specs, vector)
         }
- 
+
     def channel_scales(dataset):
         chosen = {}
- 
+
         for channel in ("voltage", "current"):
             values = getattr(dataset, channel)
- 
+
             if values is None:
                 continue
- 
+
             if scales is not None and channel in scales:
                 chosen[channel] = scales[channel]
                 continue
- 
+
             finite = values[np.isfinite(values)]
             rms = np.sqrt(np.mean(finite**2)) if finite.size else 0.0
             chosen[channel] = rms if rms > 0 else 1.0
- 
+
         return chosen
- 
+
     def dataset_residual(vector, dataset, dataset_scales):
         values = decode(vector)
         built = _build_circuit(circuit, values, dataset, setup)
         data = {"time": dataset.time}
         weights = {}
- 
+
         for channel in dataset_scales:
             data[channel] = getattr(dataset, channel)
             weights[channel] = dataset.weight
- 
+
         masks = {}
- 
+
         if dataset.current is not None:
             # The solver reports 0 A at the first point for some components.
             grid = _time_grid(dataset)
             masks["current"] = dataset.time >= grid[1]
- 
+
         return calculate_residual(
             vector,
             lambda _: _simulate(
@@ -408,22 +412,26 @@ def fit_circuit(
             weights=weights,
             masks=masks,
         )
- 
+
     # Optimization
- 
+
     all_scales = [channel_scales(dataset) for dataset in datasets]
- 
+
     def objective(vector):
         return np.concatenate([
             dataset_residual(vector, dataset, dataset_scales)
             for dataset, dataset_scales in zip(datasets, all_scales)
         ])
- 
+
     # Larger than the default so that solver tolerance does not swamp the
     # finite-difference Jacobian.
-    options = {"diff_step": 1e-6, "x_scale": "jac"}
+    options = {
+        "diff_step": 1e-6,
+        "x_scale": "jac",
+        "max_nfev": max_nfev,
+    }
     options.update(least_squares_options)
- 
+
     optimization = least_squares(
         objective,
         [encode(spec, spec.initial) for spec in specs],
@@ -433,9 +441,9 @@ def fit_circuit(
         ),
         **options,
     )
- 
+
     # Results
- 
+
     values = decode(optimization.x)
     circuits = [
         _build_circuit(circuit, values, dataset, setup)
@@ -445,6 +453,5 @@ def fit_circuit(
         _simulate(built, dataset, voltage_nodes, current_component)
         for built, dataset in zip(circuits, datasets)
     ]
- 
+
     return FitResult(values, circuits, predictions, optimization)
- 

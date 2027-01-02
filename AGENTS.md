@@ -414,7 +414,7 @@ Dataset(time, voltage=None, current=None, sources={}, initial_voltages=None,
 FitResult(values, circuits, predictions, optimization)
 fit_circuit(circuit, parameters, datasets, voltage_nodes=None,
             current_component=None, setup=None, scales=None,
-            **least_squares_options) -> FitResult
+            max_nfev=1000, **least_squares_options) -> FitResult
 ```
 
 - `parameters` keys: `"component.parameter"` (split at the first dot) or a free name without a dot, usable only through `setup(circuit, values, dataset)`.
@@ -424,7 +424,12 @@ fit_circuit(circuit, parameters, datasets, voltage_nodes=None,
 - Initial node voltages are derived from voltage sources connected to ground (directly or stacked) at `time[0]`; `initial_voltages` supplies others. Inductor currents start at 0, so data must start from rest or a matching state.
 - Current samples before the second grid point are masked out.
 - Residual scale per channel and dataset: `scales[channel]`, else the RMS of that dataset's data. `Dataset.weight` multiplies the squared residual. Datasets with more samples weigh more.
-- Defaults `diff_step=1e-6`, `x_scale="jac"`; other keyword arguments go to `least_squares`. Simulation errors propagate and abort the fit.
+- Optimization uses SciPy's `least_squares` with default options
+  `diff_step=1e-6`, `x_scale="jac"`, and `max_nfev=1000`.
+  `max_nfev` sets the maximum number of objective function evaluations
+  and can be overridden when calling `fit_circuit`.
+  Additional keyword arguments are passed directly to `least_squares`.
+  Simulation errors propagate and abort the fit.
 - Helpers: `_build_circuit`, `_initial_voltages`, `_time_grid`, `_simulate`.
 
 ## Visualization
