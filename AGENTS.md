@@ -53,6 +53,8 @@ Priorities:
 │   │   ├── sources.py               # VoltageSource, CurrentSource
 │   │   ├── voltage_gates.py         # VoltageGate
 │   │   └── memristors.py            # MemristorModel and memristor classes
+│   ├── io/
+│   │   └── read_dataset.py          # CSV data reader
 │   ├── parameter_fitting/
 │   │   ├── __init__.py              # fitting re-exports (imports SciPy)
 │   │   ├── fitting.py               # fit_circuit, Dataset, FitParameter, FitResult
@@ -126,6 +128,20 @@ from memcircuitsim.visualization import (
 - A source delivering power to the rest of the circuit will commonly report negative current.
 - Component names must be unique within a circuit. Current results are keyed by component name.
 - Preserve the existing style and formatting. Avoid unrelated whitespace churn.
+
+## Docstring conventions
+
+Use NumPy-style docstrings for all public classes, methods, and functions.
+
+- Start with a concise, imperative description of what the function or class does.
+- Include `Parameters`, `Returns`, and `Raises` sections where applicable.
+- Include `Attributes` for public classes when useful.
+- Document units for physical quantities (SI units).
+- Document defaults, accepted input types, and relevant behavior.
+- Include equations when they clarify a component's physical behavior.
+- Keep private helper docstrings concise; do not document obvious implementation details.
+- Preserve existing docstring formatting when making unrelated changes.
+- Do not add redundant docstrings that simply repeat a function or parameter name.
 
 ## Circuit and simulation API
 
@@ -347,6 +363,47 @@ r=\frac{y_{\mathrm{sim}}-y_{\mathrm{data}}}{s}\sqrt{w}.
 `optimize_parameters()` wraps this residual in SciPy's `least_squares` and returns an `OptimizeResult`; fitted parameters are in `result.x`.
 
 Do not create plots or schematics inside a simulation function used by the optimizer. Such a function can be called many times. Generate final plots and draw the final fitted circuit after optimization.
+
+### `Dataset`
+
+`Dataset` represents one measurement dataset, for example, measurements
+collected at one drive frequency.
+
+- `time`: finite, one-dimensional array with at least two strictly increasing
+  samples, in seconds. Uniform sampling is not required.
+- `voltage`: optional voltage measurements in volts.
+- `current`: optional current measurements in amperes.
+- At least one of `voltage` or `current` must be provided.
+- Measurement arrays must have the same shape as `time`.
+- `NaN` values in measurement arrays represent missing samples.
+- `sources`: dictionary mapping source names to scalar values or callables
+  of time. Defaults to an independent empty dictionary.
+- `initial_voltages`: optional mapping of node names to initial voltages.
+- `max_dt`: optional maximum simulation time step in seconds; must be
+  positive when provided.
+- `weight`: relative dataset weight, defaulting to 1.0.
+- `name`: optional dataset label, defaulting to an empty string.
+
+Invalid time arrays, missing measurements, mismatched measurement shapes,
+or non-positive `max_dt` values raise `ValueError`.
+
+## Data I/O
+
+### `read_IVT_csv` — `memcircuitsim/io/read_dataset.py`
+
+The I/O package contains helpers for importing measurement data into the
+parameter-fitting API.
+
+The CSV reader has the following interface:
+
+```python
+read_IVT_csv(
+    filepath: Path,
+    I_header: str = "current",
+    V_header: str = "voltage",
+    T_header: str = "time",
+    dataset_name: str = "External Dataset",
+) -> Dataset
 
 ### `fit_circuit` (`parameter_fitting/fitting.py`)
 
